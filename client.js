@@ -6,10 +6,19 @@
  * confirmation dialog that names the Session and states that its stored history
  * is removed permanently; confirming calls this bundle's Host route and closes
  * the dialog. The Host deletes the stored Session through the persistence
- * layer's official deletion contract; a Session that is still open cannot be
- * deleted (DSH exposes no Agent unload), and a refusal (work still running, an
- * open Session, or a backend without a delete capability) stays in the dialog
- * as localized text.
+ * layer's official deletion contract.
+ *
+ * A Session this Host opened keeps its Agent — and the log's write handle — for
+ * the whole Host lifetime, and DSH exposes no Agent unload or Session close
+ * API, so the Host refuses such a Session (closing its view releases nothing on
+ * the Host). The dialog turns that refusal into the supported path instead of a
+ * dead end: the Session can be **marked for deletion at the next Harness start**
+ * (one extra owner-only route each for marking and cancelling, both durable in
+ * the Host's JSON KV store). The mark survives restarts; the Host's startup
+ * sweep deletes the Session once it is no longer held, and the row then leaves
+ * every open page through `api-session/removed`. A refusal for work still
+ * running, or a backend without a delete capability, stays in the dialog as
+ * localized text.
  *
  * Written for the browser module table: React and `react-dom` come from
  * `require(...)`, the dialog renders through a body portal (so it is above the
@@ -31,6 +40,10 @@ window.__ModuleLoader__.load({
     const NS = 'sessionDelete'
     /** Same exact route the Host half registers, relative to the page. */
     const DELETE_PATH = '/api/session-delete/delete'
+    /** Same exact mark route the Host half registers, relative to the page. */
+    const MARK_PATH = '/api/session-delete/mark'
+    /** Same exact unmark route the Host half registers, relative to the page. */
+    const UNMARK_PATH = '/api/session-delete/unmark'
     /** The delete request is one unlink; a Host that never answers is reported instead of waiting forever. */
     const DELETE_TIMEOUT_MS = 30000
 
@@ -40,7 +53,7 @@ window.__ModuleLoader__.load({
         'menu.delete': 'セッションを削除',
         'confirm.title': 'このセッションを削除しますか？',
         'confirm.description': '「{title}」の保存済み会話ログをこの Harness の保存領域から削除します。アーカイブと違い、元に戻せません。',
-        'confirm.note': '開いたままのセッションは削除できません。ほかのタブやパネルで開いている場合は、削除する前にそのセッションを閉じてください。',
+        'confirm.note': 'Harness が保持しているセッションは、そのままでは削除できません。DSH にはエージェントを解放したりセッションを閉じたりする API がないため、Harness の再起動まで削除できず、その場合は「次回起動時に削除」にマークできます。',
         'confirm.keeps': '添付ファイルとキャッシュ、このセッションが作成したサブエージェントのセッションは残ります。',
         'confirm.untitled': '無題のセッション',
         'confirm.close': '閉じる',
@@ -48,12 +61,20 @@ window.__ModuleLoader__.load({
         'confirm.action': '削除',
         'confirm.pending': '削除しています…',
         'notice.deleted': 'セッションを削除しました',
-        'error.session-live': 'このセッションはまだ開いたままで、エージェントがログを保持しているため削除できませんでした。セッションを閉じて（または Harness を再起動して）から、もう一度お試しください。',
+        'notice.marked': 'マークしました。Harness の次回起動時に削除されます',
+        'notice.unmarked': '「次回起動時に削除」マークを取り消しました',
+        'mark.action': '次回起動時に削除',
+        'mark.pending-action': 'マークしています…',
+        'mark.pending': 'このセッションは「次回起動時に削除」マーク済みです。Harness の次回起動時、いかなるセッションより先にエージェント起動へ渡り、保持が解ければ削除されます。',
+        'mark.cancel': 'マークを取り消す',
+        'mark.cancel-pending': '取り消し中です…',
+        'error.session-live': 'このセッションはこの Harness が保持しています。エージェントがログの書き込み権を保持し続け、DSH にはエージェントをアンロードする API がないため、Harness を再起動するまで削除できません。「次回起動時に削除」にマークしておけます。',
         'error.session-busy': 'このセッションでは作業がまだ実行中です。このダイアログをキャンセルし、作業を停止してから削除してください。',
         'error.session-not-found': 'このセッションの保存データが見つかりませんでした。すでに削除されている可能性があります。',
         'error.unsupported-store': 'このプロファイルのセッション保存形式には対応していません。JSONL 保存のセッションだけ削除できます。',
         'error.bad-request': 'セッション ID が正しくありません。',
         'error.already-deleting': 'このセッションは削除処理中です。',
+        'error.store-unavailable': '削除マークを保存できませんでした。Harness の JSON ストレージが利用できません。',
         'error.timeout': '削除の応答がありませんでした。時間をおいて再読み込みし、セッションが消えているか確認してください。',
         'error.activity': '実行中: {list}',
         'activity.turn': 'ターン',
@@ -67,7 +88,7 @@ window.__ModuleLoader__.load({
         'menu.delete': 'Delete session',
         'confirm.title': 'Delete this session?',
         'confirm.description': 'Deletes the stored conversation log of “{title}” from this Harness’s session store. Unlike archiving, this cannot be undone.',
-        'confirm.note': 'Open sessions cannot be deleted. If another tab or panel has this session open, close it before deleting.',
+        'confirm.note': 'A session this Harness holds cannot be deleted as it is: DSH exposes no API to release its agent or close the session, so it can only be deleted after restarting the Harness — or marked for deletion at the next start.',
         'confirm.keeps': 'Attachments and caches are kept, and subagent sessions created by this session are not deleted.',
         'confirm.untitled': 'Untitled session',
         'confirm.close': 'Close',
@@ -75,12 +96,20 @@ window.__ModuleLoader__.load({
         'confirm.action': 'Delete',
         'confirm.pending': 'Deleting…',
         'notice.deleted': 'Session deleted',
-        'error.session-live': 'This session is still open and its agent holds the log, so it could not be deleted. Close it (or restart the Host), then try again.',
+        'notice.marked': 'Marked — the session will be deleted at the next Harness start',
+        'notice.unmarked': 'Deletion mark cancelled',
+        'mark.action': 'Delete at next start',
+        'mark.pending-action': 'Marking…',
+        'mark.pending': 'This session is marked for deletion at the next Harness start, before any session is resumed. It is deleted then if the Host no longer holds it.',
+        'mark.cancel': 'Cancel the mark',
+        'mark.cancel-pending': 'Cancelling…',
+        'error.session-live': 'This Harness still holds this session: its agent keeps the log’s write handle and DSH exposes no agent unload API, so it cannot be deleted until the Harness restarts. You can mark it for deletion at the next start instead.',
         'error.session-busy': 'This session still has running work. Cancel this dialog, stop the work, then delete the session.',
         'error.session-not-found': 'The stored data for this session was not found. It may already be deleted.',
         'error.unsupported-store': 'This profile stores sessions in a form this plugin cannot delete; only JSONL stores are supported.',
         'error.bad-request': 'The session id is invalid.',
         'error.already-deleting': 'This session is already being deleted.',
+        'error.store-unavailable': 'The deletion mark could not be stored: the Harness JSON storage is unavailable.',
         'error.timeout': 'The Host did not answer the delete request. Reload in a moment and check whether the session is gone.',
         'error.activity': 'Still running: {list}',
         'activity.turn': 'a turn',
@@ -157,6 +186,11 @@ window.__ModuleLoader__.load({
   font-size: 12px;
   line-height: 18px;
   color: var(--dsw-alias-label-secondary);
+}
+.sdel-mark {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .sdel-header {
   display: flex;
@@ -325,6 +359,7 @@ window.__ModuleLoader__.load({
               const failure = new Error(typeof payload?.message === 'string' ? payload.message : 'delete failed')
               failure.code = typeof payload?.code === 'string' ? payload.code : 'failed'
               failure.activity = Array.isArray(payload?.activity) ? payload.activity : []
+              failure.marked = payload?.marked === true
               throw failure
             }
             ctx.contextMenus.notify(t('notice.deleted'), true)
@@ -342,6 +377,50 @@ window.__ModuleLoader__.load({
           } finally {
             clearTimeout(timer)
           }
+        }
+
+        /**
+         * Call the Host mark route: the Session is deleted at the next Harness start.
+         * @param {string} sessionId - Session to mark.
+         * @returns {Promise<any>} the Host outcome.
+         */
+        const markSession = async (sessionId) => {
+          const response = await fetch(MARK_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId }),
+          })
+          let payload = null
+          try { payload = await response.json() } catch { payload = null }
+          if (!response.ok || payload === null || payload.ok !== true) {
+            const failure = new Error(typeof payload?.message === 'string' ? payload.message : 'mark failed')
+            failure.code = typeof payload?.code === 'string' ? payload.code : 'failed'
+            throw failure
+          }
+          ctx.contextMenus.notify(t('notice.marked'), true)
+          return payload
+        }
+
+        /**
+         * Call the Host unmark route: the pending deletion mark is cancelled.
+         * @param {string} sessionId - Session whose mark to cancel.
+         * @returns {Promise<any>} the Host outcome.
+         */
+        const unmarkSession = async (sessionId) => {
+          const response = await fetch(UNMARK_PATH, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId }),
+          })
+          let payload = null
+          try { payload = await response.json() } catch { payload = null }
+          if (!response.ok || payload === null || payload.ok !== true) {
+            const failure = new Error(typeof payload?.message === 'string' ? payload.message : 'unmark failed')
+            failure.code = typeof payload?.code === 'string' ? payload.code : 'failed'
+            throw failure
+          }
+          ctx.contextMenus.notify(t('notice.unmarked'), true)
+          return payload
         }
 
         /**
@@ -375,7 +454,7 @@ window.__ModuleLoader__.load({
         /**
          * Localize one Host failure code, falling back to the Host's own text;
          * a still-running refusal names the activity families the Host reported.
-         * @param {Error & { code?: string, activity?: readonly string[] }} error - rejected delete call.
+         * @param {Error & { code?: string, activity?: readonly unknown[] }} error - rejected delete call.
          * @param {(key: string, params?: Record<string, unknown>) => string} translate - namespace translator.
          * @returns {string} localized message.
          */
@@ -386,7 +465,12 @@ window.__ModuleLoader__.load({
           if (error?.code !== 'session-busy' || !Array.isArray(error.activity) || error.activity.length === 0) {
             return base
           }
-          const families = [...new Set(error.activity.filter(kind => typeof kind === 'string'))]
+          const families = []
+          for (const item of error.activity) {
+            const kind = typeof item === 'string' ? item
+              : item !== null && typeof item === 'object' && typeof item.kind === 'string' ? item.kind : null
+            if (kind !== null && !families.includes(kind)) families.push(kind)
+          }
           if (families.length === 0) return base
           const names = families.map((kind) => {
             const familyKey = `activity.${kind}`
@@ -403,7 +487,10 @@ window.__ModuleLoader__.load({
          */
         function DeleteForm({ request, t: translate }) {
           const [busy, setBusy] = React.useState(false)
+          const [markBusy, setMarkBusy] = React.useState(false)
           const [error, setError] = React.useState('')
+          /** 'none' without a live refusal; 'offered' after one (not yet marked); 'marked' once marked. */
+          const [markPhase, setMarkPhase] = React.useState('none')
           const cancelRef = React.useRef(null)
           const cardRef = React.useRef(null)
           React.useEffect(() => {
@@ -416,18 +503,18 @@ window.__ModuleLoader__.load({
           }, [])
           React.useEffect(() => {
             // A disabled focused button drops focus to the body; hold it on the card.
-            if (busy && cardRef.current !== null) cardRef.current.focus()
-          }, [busy])
+            if ((busy || markBusy) && cardRef.current !== null) cardRef.current.focus()
+          }, [busy, markBusy])
           React.useEffect(() => {
             /**
-             * Keep Escape and Tab inside the dialog unless the delete is in flight.
+             * Keep Escape and Tab inside the dialog unless work is in flight.
              * @param {KeyboardEvent} event - document key event.
              * @returns {void}
              */
             const onKeyDown = (event) => {
               if (event.defaultPrevented) return
               if (event.key === 'Escape') {
-                if (busy) return
+                if (busy || markBusy) return
                 event.preventDefault()
                 settleDelete()
                 return
@@ -459,33 +546,62 @@ window.__ModuleLoader__.load({
             }
             document.addEventListener('keydown', onKeyDown)
             return () => { document.removeEventListener('keydown', onKeyDown) }
-          }, [busy])
+          }, [busy, markBusy])
           const confirm = () => {
-            if (busy) return
+            if (busy || markBusy) return
             setBusy(true)
             setError('')
+            setMarkPhase('none')
             deleteSession(request.sessionId).then(() => {
               settleDelete(true)
             }).catch((reason) => {
               // A timeout reports an unknown outcome through its notice and closes;
-              // every other refusal stays in the dialog.
+              // every other refusal stays in the dialog. A held Session offers the
+              // next-start mark instead of a dead end.
               if (reason?.code === 'timeout') {
                 settleDelete()
                 return
               }
               setBusy(false)
               setError(messageOf(reason, translate))
+              setMarkPhase(reason?.code === 'session-live' ? (reason?.marked === true ? 'marked' : 'offered') : 'none')
+            })
+          }
+          /** Mark the held Session for deletion at the next Harness start. */
+          const applyMark = () => {
+            if (busy || markBusy) return
+            setMarkBusy(true)
+            markSession(request.sessionId).then(() => {
+              setMarkBusy(false)
+              setMarkPhase('marked')
+              setError('')
+            }).catch((reason) => {
+              setMarkBusy(false)
+              setError(messageOf(reason, translate))
+            })
+          }
+          /** Cancel the pending mark; the session stays held, so the offer returns. */
+          const cancelMark = () => {
+            if (busy || markBusy) return
+            setMarkBusy(true)
+            unmarkSession(request.sessionId).then(() => {
+              setMarkBusy(false)
+              setMarkPhase('offered')
+              setError(translate('error.session-live'))
+            }).catch((reason) => {
+              setMarkBusy(false)
+              setError(messageOf(reason, translate))
             })
           }
           return createPortal(h('div', { className: 'sdel-root' },
             h('style', null, CSS),
-            h('div', { className: 'sdel-mask', 'aria-hidden': true, onClick: () => { if (!busy) settleDelete() } }),
+            h('div', { className: 'sdel-mask', 'aria-hidden': true, onClick: () => { if (!busy && !markBusy) settleDelete() } }),
             h('div', {
               ref: cardRef,
               className: 'sdel-card',
               role: 'dialog',
               'aria-modal': 'true',
-              'aria-busy': busy,
+              'aria-busy': busy || markBusy,
               'aria-labelledby': 'session-delete-title',
               tabIndex: -1,
             },
@@ -495,8 +611,8 @@ window.__ModuleLoader__.load({
                   type: 'button',
                   className: 'sdel-close',
                   'aria-label': translate('confirm.close'),
-                  disabled: busy,
-                  onClick: () => { if (!busy) settleDelete() },
+                  disabled: busy || markBusy,
+                  onClick: () => { if (!busy && !markBusy) settleDelete() },
                 },
                   h('svg', {
                     viewBox: '0 0 16 16',
@@ -522,18 +638,39 @@ window.__ModuleLoader__.load({
               h('p', { className: 'sdel-note' }, translate('confirm.keeps')),
               error === '' ? null : h('p', { className: 'sdel-error', role: 'alert' }, error),
               busy ? h('p', { className: 'sdel-status', role: 'status' }, translate('confirm.pending')) : null,
+              markPhase === 'offered'
+                ? h('div', { className: 'sdel-mark' },
+                    h('button', {
+                      type: 'button',
+                      className: 'sdel-button',
+                      disabled: busy || markBusy,
+                      onClick: applyMark,
+                    }, markBusy ? translate('mark.pending-action') : translate('mark.action')),
+                  )
+                : null,
+              markPhase === 'marked'
+                ? h('div', { className: 'sdel-mark' },
+                    h('p', { className: 'sdel-note' }, translate('mark.pending')),
+                    h('button', {
+                      type: 'button',
+                      className: 'sdel-button',
+                      disabled: busy || markBusy,
+                      onClick: cancelMark,
+                    }, markBusy ? translate('mark.cancel-pending') : translate('mark.cancel')),
+                  )
+                : null,
               h('div', { className: 'sdel-actions' },
                 h('button', {
                   ref: cancelRef,
                   type: 'button',
                   className: 'sdel-button',
-                  disabled: busy,
-                  onClick: () => { if (!busy) settleDelete() },
+                  disabled: busy || markBusy,
+                  onClick: () => { if (!busy && !markBusy) settleDelete() },
                 }, translate('confirm.cancel')),
                 h('button', {
                   type: 'button',
                   className: 'sdel-button sdel-danger',
-                  disabled: busy,
+                  disabled: busy || markBusy,
                   onClick: confirm,
                 }, translate('confirm.action')),
               ),
