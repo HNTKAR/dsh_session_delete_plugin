@@ -15,6 +15,7 @@ The route therefore deletes only Sessions the Host no longer holds, through the 
 When the Host refuses a held Session, the confirmation dialog offers **Delete at next start** instead of a dead end:
 
 - The mark is stored durably in the JSON KV backend (`session_delete` unit, `pending` table) and survives restarts; marking is idempotent and can be cancelled from the same dialog (**Cancel the mark**).
+- Every marked Session's sidebar row wears a small trash glyph in its trailing cell (with the tooltip "Marked for deletion at the next start"), refreshed on page load and after every mark, cancel, or delete, so marked Sessions are visible at a glance.
 - At every Harness start — before any Session can be resumed — a startup sweep deletes each marked Session the Host no longer holds, through the same reservation contract. A mark whose Session is already gone is dropped; one still held by a writer or running work survives to a later start.
 - The deleted row leaves every open page without a reload (`api-session/removed`), exactly like an immediate delete.
 
@@ -51,8 +52,8 @@ Marking is refused for the same backend and existence reasons, and for an id who
 
 | File | Role |
 |---|---|
-| `index.js` | Host: `POST /api/session-delete/delete`, `/mark`, `/unmark` routes, the durable `PendingDeleteStore` (JSON KV), the activity and liveness checks, `reserveDeletion().delete()`, the startup sweep, `api-session/removed` emission, and a read-only `sessionDelete.status()` Host face |
-| `client.js` | Client: Session context-menu row, the `shell.overlay` confirmation dialog with the next-start mark and cancel controls |
+| `index.js` | Host: `POST /api/session-delete/delete`, `/mark`, `/unmark`, `/marks` routes, the durable `PendingDeleteStore` (JSON KV), the activity and liveness checks, `reserveDeletion().delete()`, the startup sweep, `api-session/removed` emission, and a read-only `sessionDelete.status()` Host face |
+| `client.js` | Client: Session context-menu row, the `shell.overlay` confirmation dialog with the next-start mark and cancel controls, and the marked-Session trash badge in the sidebar row's trailing slot |
 | `cordis.patch.yml` | Inserts the `session-delete` loader row |
 | `locale/en.json`, `locale/ja.json` | Plugin Manager title and description |
 | `icon.svg` | Plugin icon |

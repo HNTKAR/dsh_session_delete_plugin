@@ -21,7 +21,8 @@
  * restarts and the Session is no longer held. The Client can therefore *mark* a
  * held Session for deletion instead of failing the user's intent: marks live in
  * the JSON KV backend (`session_delete` unit, `pending` table), survive restarts,
- * and can be cancelled from the same dialog. At every Host start — before any
+ * can be cancelled from the same dialog, and a listing route lets the Client badge
+ * every marked Session's sidebar row with a trash glyph. At every Host start — before any
  * Session can be resumed — a sweep deletes each marked Session that is now free
  * through the same reservation contract; a mark whose Session is gone is dropped,
  * and one still held by a writer or running work survives to a later start.
@@ -55,6 +56,9 @@ export const MARK_PATH = '/api/session-delete/mark'
 
 /** Exact route that cancels a pending deletion mark. */
 export const UNMARK_PATH = '/api/session-delete/unmark'
+
+/** Exact route that lists the pending deletion marks for the Client's sidebar badges. */
+export const MARKS_PATH = '/api/session-delete/marks'
 
 /**
  * Shape of a Session id accepted from the browser. It is also the guard that
@@ -330,6 +334,26 @@ export async function unmarkSession(ctx, rawSessionId, store) {
 }
 
 /**
+ * List every pending deletion mark for the Client's sidebar row badges. Read-only
+ * and id-agnostic; it opens the store best-effort first, so a page that loads
+ * while the JSON backend is still mounting still reports the persisted marks, and
+ * a backend that never comes up simply reports what memory holds.
+ * @param {any} ctx - Host context carrying the storage hub.
+ * @param {any} store - the pending-delete mark store.
+ * @returns {Promise<{ marks: Array<{ sessionId: string, markedAt: number | undefined }> }>} every mark.
+ */
+export async function listPendingMarks(ctx, store) {
+  try {
+    await store.open?.(ctx)
+  } catch {
+    // Badges are best-effort: report what memory holds when the backend is not up yet.
+  }
+  return {
+    marks: [...store.all()].map(sessionId => ({ sessionId, markedAt: store.markedAt(sessionId) })),
+  }
+}
+
+/**
  * Delete every marked Session this Host no longer holds, at start. Runs before
  * any Session can be resumed, so a mark is only ever acted on while the Session
  * is closed in the Host sense — no writer, no Agent, no running work. Each mark
@@ -582,6 +606,12 @@ export function apply(ctx) {
       requestBody: 'buffered',
       fetch: request => respond(ctx, request, (hostCtx, sessionId) => unmarkSession(hostCtx, sessionId, store)),
     })
+    const disposeMarks = ctx.connection.fetch.register({
+      path: MARKS_PATH,
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: request => respond(ctx, request, hostCtx => listPendingMarks(hostCtx, store)),
+    })
     const disposeService = ctx.provide('sessionDelete', {
       /** Describe how this composition deletes stored Sessions and marks pending ones. */
       status: () => {
@@ -595,6 +625,7 @@ export function apply(ctx) {
           route: DELETE_PATH,
           markRoute: MARK_PATH,
           unmarkRoute: UNMARK_PATH,
+          marksRoute: MARKS_PATH,
           deleteSupported,
           refuses: [
             'running turn, subagent, job, or schedule',
@@ -660,6 +691,7 @@ export function apply(ctx) {
       disposeService()
       disposeMark()
       disposeUnmark()
+      disposeMarks()
       const disposedRoute = disposeDelete()
       await store.close().catch((error) => {
         ctx.logger?.warn?.('session-delete: could not close the pending-delete store: %s', error instanceof Error ? error.message : String(error))

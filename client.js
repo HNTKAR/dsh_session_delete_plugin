@@ -16,9 +16,10 @@
  * (one extra owner-only route each for marking and cancelling, both durable in
  * the Host's JSON KV store). The mark survives restarts; the Host's startup
  * sweep deletes the Session once it is no longer held, and the row then leaves
- * every open page through `api-session/removed`. A refusal for work still
- * running, or a backend without a delete capability, stays in the dialog as
- * localized text.
+ * every open page through `api-session/removed`. A fourth owner-only route lists
+ * the marks, and every marked Session's sidebar row wears the same trash glyph in
+ * its trailing cell until the mark is gone. A refusal for work still running, or
+ * a backend without a delete capability, stays in the dialog as localized text.
  *
  * Written for the browser module table: React and `react-dom` come from
  * `require(...)`, the dialog renders through a body portal (so it is above the
@@ -44,6 +45,8 @@ window.__ModuleLoader__.load({
     const MARK_PATH = '/api/session-delete/mark'
     /** Same exact unmark route the Host half registers, relative to the page. */
     const UNMARK_PATH = '/api/session-delete/unmark'
+    /** Same exact marks-list route the Host half registers, relative to the page. */
+    const MARKS_PATH = '/api/session-delete/marks'
     /** The delete request is one unlink; a Host that never answers is reported instead of waiting forever. */
     const DELETE_TIMEOUT_MS = 30000
 
@@ -63,6 +66,7 @@ window.__ModuleLoader__.load({
         'notice.deleted': 'セッションを削除しました',
         'notice.marked': 'マークしました。Harness の次回起動時に削除されます',
         'notice.unmarked': '「次回起動時に削除」マークを取り消しました',
+        'badge.marked': '次回起動時に削除マーク済み',
         'mark.action': '次回起動時に削除',
         'mark.pending-action': 'マークしています…',
         'mark.pending': 'このセッションは「次回起動時に削除」マーク済みです。Harness の次回起動時、いかなるセッションより先にエージェント起動へ渡り、保持が解ければ削除されます。',
@@ -98,6 +102,7 @@ window.__ModuleLoader__.load({
         'notice.deleted': 'Session deleted',
         'notice.marked': 'Marked — the session will be deleted at the next Harness start',
         'notice.unmarked': 'Deletion mark cancelled',
+        'badge.marked': 'Marked for deletion at the next start',
         'mark.action': 'Delete at next start',
         'mark.pending-action': 'Marking…',
         'mark.pending': 'This session is marked for deletion at the next Harness start, before any session is resumed. It is deleted then if the Host no longer holds it.',
@@ -363,6 +368,7 @@ window.__ModuleLoader__.load({
               throw failure
             }
             ctx.contextMenus.notify(t('notice.deleted'), true)
+            void refreshMarks()
             return payload
           } catch (error) {
             if (controller.signal.aborted) {
@@ -421,6 +427,53 @@ window.__ModuleLoader__.load({
           }
           ctx.contextMenus.notify(t('notice.unmarked'), true)
           return payload
+        }
+
+        /** Session ids the Host currently holds deletion marks for; the row badges read it. */
+        const markedStore = createStore(new Set())
+
+        /**
+         * Pull the current deletion marks and refresh the badge store. Best-effort:
+         * a page keeps its last known marks when the Host does not answer, because
+         * the badge is an indicator, not a control.
+         * @returns {Promise<void>} always resolves.
+         */
+        const refreshMarks = async () => {
+          try {
+            const response = await fetch(MARKS_PATH, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({}),
+            })
+            if (!response.ok) return
+            const payload = await response.json()
+            if (payload === null || payload.ok !== true || !Array.isArray(payload.marks)) return
+            const ids = payload.marks
+              .map(mark => mark !== null && typeof mark === 'object' ? mark.sessionId : null)
+              .filter(id => typeof id === 'string')
+            markedStore.set(new Set(ids))
+          } catch {
+            // Keep the last known marks; the next refresh corrects the badge.
+          }
+        }
+
+        /**
+         * Sidebar row badge: the trash glyph of a Session marked for deletion at
+         * the next Harness start. Non-interactive like every trailing-slot
+         * occupant, addressed purely by the Session id the row hands over — it
+         * never binds or retains the Session.
+         * @param {{ sessionId: string }} props - the row's Session identity.
+         * @returns {any} the badge or null.
+         */
+        function MarkedBadge({ sessionId }) {
+          const marked = useStore(markedStore)
+          if (!marked.has(sessionId)) return null
+          return h('span', {
+            role: 'img',
+            title: t('badge.marked'),
+            'aria-label': t('badge.marked'),
+            style: { display: 'inline-flex', alignItems: 'center', color: 'var(--dsw-alias-state-error-primary)' },
+          }, h(TrashIcon))
         }
 
         /**
@@ -575,6 +628,7 @@ window.__ModuleLoader__.load({
               setMarkBusy(false)
               setMarkPhase('marked')
               setError('')
+              void refreshMarks()
             }).catch((reason) => {
               setMarkBusy(false)
               setError(messageOf(reason, translate))
@@ -588,6 +642,7 @@ window.__ModuleLoader__.load({
               setMarkBusy(false)
               setMarkPhase('offered')
               setError(translate('error.session-live'))
+              void refreshMarks()
             }).catch((reason) => {
               setMarkBusy(false)
               setError(messageOf(reason, translate))
@@ -710,11 +765,19 @@ window.__ModuleLoader__.load({
           }],
         }), 'session-delete: session menu row')
 
+        ctx.effect(() => ctx.slots.inject('sidebar.session.row.trailing', () => ctx.slots.register({
+          name: 'sidebar.session.row.trailing',
+          id: 'session-delete-marked',
+          order: 100,
+        }, MarkedBadge)), 'session-delete: marked-session badge')
+
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'session-delete-confirm',
           locale: NS,
         }, DeleteDialog))
+
+        void refreshMarks()
       },
     }
   },

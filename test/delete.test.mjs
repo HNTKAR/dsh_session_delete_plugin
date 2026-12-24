@@ -15,6 +15,7 @@ import {
   deleteStoredSession,
   markSessionForDeletion,
   unmarkSession,
+  listPendingMarks,
   sweepPendingDeletions,
   PendingDeleteStore,
   SessionDeleteError,
@@ -369,6 +370,23 @@ test('refuses to unmark an id that is not a plain Session id', async () => {
     assert.equal(error.code, 'bad-request')
     return true
   })
+})
+
+test('lists every pending deletion mark with its mark time', async () => {
+  const { ctx } = fakeContext({ sessionId: ID })
+  const secondId = 'session-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee'
+  const store = fakeStore([ID, secondId])
+  const result = await listPendingMarks(ctx, store)
+  assert.deepEqual(result.marks, [
+    { sessionId: ID, markedAt: 1000 },
+    { sessionId: secondId, markedAt: 1000 },
+  ])
+})
+
+test('reports an empty mark list when nothing is marked', async () => {
+  const { ctx } = fakeContext({ sessionId: ID })
+  const result = await listPendingMarks(ctx, fakeStore())
+  assert.deepEqual(result, { marks: [] })
 })
 
 // --- startup sweep ---------------------------------------------------------
