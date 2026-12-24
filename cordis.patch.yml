@@ -1,0 +1,4 @@
+# session-delete: add permanent Session deletion to the sidebar "..." menu.
+- insert:
+    - id: session-delete
+      name: '@local/session-delete'
