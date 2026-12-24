@@ -5,10 +5,11 @@
  * the danger tone, after the shipped Archive action. Picking it opens a
  * confirmation dialog that names the Session and states that its stored history
  * is removed permanently; confirming calls this bundle's Host route and closes
- * the dialog. The Host unloads the Session's live Agent before unlinking the
- * log, so a Session open in this or another view can be deleted; a refusal
- * (work still running, an Agent another owner holds, or an unsupported backend)
- * stays in the dialog as localized text.
+ * the dialog. The Host deletes the stored Session through the persistence
+ * layer's official deletion contract; a Session that is still open cannot be
+ * deleted (DSH exposes no Agent unload), and a refusal (work still running, an
+ * open Session, or a backend without a delete capability) stays in the dialog
+ * as localized text.
  *
  * Written for the browser module table: React and `react-dom` come from
  * `require(...)`, the dialog renders through a body portal (so it is above the
@@ -39,7 +40,7 @@ window.__ModuleLoader__.load({
         'menu.delete': 'セッションを削除',
         'confirm.title': 'このセッションを削除しますか？',
         'confirm.description': '「{title}」の保存済み会話ログをこの Harness の保存領域から削除します。アーカイブと違い、元に戻せません。',
-        'confirm.note': '削除すると、このセッションで動いているエージェントは停止します。ほかのタブやパネルで開いている場合は、その会話表示は閉じます。',
+        'confirm.note': '開いたままのセッションは削除できません。ほかのタブやパネルで開いている場合は、削除する前にそのセッションを閉じてください。',
         'confirm.keeps': '添付ファイルとキャッシュ、このセッションが作成したサブエージェントのセッションは残ります。',
         'confirm.untitled': '無題のセッション',
         'confirm.close': '閉じる',
@@ -47,7 +48,7 @@ window.__ModuleLoader__.load({
         'confirm.action': '削除',
         'confirm.pending': '削除しています…',
         'notice.deleted': 'セッションを削除しました',
-        'error.session-live': 'このセッションではまだほかの処理が動いているため停止できませんでした。ほかのタブやサブエージェントを閉じてから、もう一度お試しください。',
+        'error.session-live': 'このセッションはまだ開いたままで、エージェントがログを保持しているため削除できませんでした。セッションを閉じて（または Harness を再起動して）から、もう一度お試しください。',
         'error.session-busy': 'このセッションでは作業がまだ実行中です。このダイアログをキャンセルし、作業を停止してから削除してください。',
         'error.session-not-found': 'このセッションの保存データが見つかりませんでした。すでに削除されている可能性があります。',
         'error.unsupported-store': 'このプロファイルのセッション保存形式には対応していません。JSONL 保存のセッションだけ削除できます。',
@@ -66,7 +67,7 @@ window.__ModuleLoader__.load({
         'menu.delete': 'Delete session',
         'confirm.title': 'Delete this session?',
         'confirm.description': 'Deletes the stored conversation log of “{title}” from this Harness’s session store. Unlike archiving, this cannot be undone.',
-        'confirm.note': 'Deleting stops the session’s live agent. If another tab or panel has it open, that conversation view closes.',
+        'confirm.note': 'Open sessions cannot be deleted. If another tab or panel has this session open, close it before deleting.',
         'confirm.keeps': 'Attachments and caches are kept, and subagent sessions created by this session are not deleted.',
         'confirm.untitled': 'Untitled session',
         'confirm.close': 'Close',
@@ -74,7 +75,7 @@ window.__ModuleLoader__.load({
         'confirm.action': 'Delete',
         'confirm.pending': 'Deleting…',
         'notice.deleted': 'Session deleted',
-        'error.session-live': 'Another live owner still holds this session, so it could not be unloaded. Close the other tab or subagent, then try again.',
+        'error.session-live': 'This session is still open and its agent holds the log, so it could not be deleted. Close it (or restart the Host), then try again.',
         'error.session-busy': 'This session still has running work. Cancel this dialog, stop the work, then delete the session.',
         'error.session-not-found': 'The stored data for this session was not found. It may already be deleted.',
         'error.unsupported-store': 'This profile stores sessions in a form this plugin cannot delete; only JSONL stores are supported.',
